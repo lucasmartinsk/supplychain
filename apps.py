@@ -8,6 +8,7 @@ from datetime import datetime
 from html import escape as html_escape
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 from reportlab.lib import colors
@@ -36,15 +37,73 @@ REQUIRED_SHEETS = {
 
 
 st.set_page_config(
-    page_title="IT Risk / GRC Lab",
-    page_icon="#",
+    page_title="TPRM Risk Lab",
+    page_icon=":material/verified_user:",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 
+# Brand mark: a shield holding a small vendor network (one organisation linked
+# to its third and fourth parties). Inline SVG so it needs no extra file.
+LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="100%" height="100%" '
+    'role="img" aria-label="TPRM Risk Lab">'
+    '<path d="M16 2.5 27 6.6v8.1c0 7.1-4.7 12.3-11 14.8C9.7 27 5 21.8 5 14.7V6.6Z" '
+    'fill="#1d3a8a" stroke="#7fa8ea" stroke-width="1.3" stroke-linejoin="round"/>'
+    '<path d="M16 11.2 11 18.6M16 11.2l5 7.4M11 18.6h10" stroke="#a9c2f0" '
+    'stroke-width="1.4" stroke-linecap="round" fill="none"/>'
+    '<circle cx="16" cy="11.2" r="2.6" fill="#f5b84a"/>'
+    '<circle cx="11" cy="18.6" r="2.1" fill="#ffffff"/>'
+    '<circle cx="21" cy="18.6" r="2.1" fill="#ffffff"/>'
+    '</svg>'
+)
+
+
+def _secret_flag(name, default=False):
+    try:
+        value = st.secrets.get(name, default)
+    except Exception:
+        return default
+    return str(value).strip().lower() in {"true", "1", "yes", "on"}
+
+
+# DEMO_MODE = true in Streamlit Secrets lets visitors open a read-only demo
+# without signing in. DEMO_ALLOW_AI = true also lets them run the AI Copilot.
+DEMO_ENABLED = _secret_flag("DEMO_MODE")
+DEMO_ALLOW_AI = _secret_flag("DEMO_ALLOW_AI")
+
+
+def is_demo():
+    return DEMO_ENABLED and bool(st.session_state.get("demo_mode"))
+
+
+def block_demo_write():
+    """Stop a write in demo mode and tell the visitor nothing was saved."""
+    if is_demo():
+        st.session_state["_demo_write_blocked"] = True
+        st.rerun()
+
+
+SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
+SEVERITY_COLORS = {"Critical": "#b3261e", "High": "#d9730d", "Medium": "#c9a227", "Low": "#1f7a4d"}
+SEVERITY_TINTS = {"Critical": "#fde2e1", "High": "#fdead9", "Medium": "#fbf1cf", "Low": "#dcf3e6"}
+
+
 
 def require_microsoft_login():
+    auth_user = getattr(st, "user", None)
+    if auth_user is None:
+        auth_user = getattr(st, "experimental_user", None)
+    if auth_user is not None and getattr(auth_user, "is_logged_in", False):
+        st.session_state["demo_mode"] = False
+        return
+
+    if DEMO_ENABLED and str(st.query_params.get("demo", "")).strip().lower() in {"1", "true", "yes"}:
+        st.session_state["demo_mode"] = True
+    if is_demo():
+        return
+
     if not hasattr(st, "login"):
         st.error(
             "This app needs Streamlit 1.42.0 or newer for Microsoft Entra ID login. "
@@ -72,6 +131,7 @@ def require_microsoft_login():
             padding:2.25rem 2.4rem 1.85rem;
             box-shadow:0 12px 34px rgba(15,23,42,.08);
         }
+        .entra-logo { width:44px; height:44px; margin-bottom:1rem; }
         .entra-kicker {
             color:#8a5b08; font-size:.7rem; font-weight:800;
             letter-spacing:.14em; text-transform:uppercase;
@@ -88,6 +148,7 @@ def require_microsoft_login():
         div.stButton > button { min-height:2.8rem; font-weight:700; }
         </style>
         <div class="entra-shell">
+            <div class="entra-logo">""" + LOGO_SVG + """</div>
             <div class="entra-kicker">Secure workspace</div>
             <div class="entra-title">TPRM Risk Lab</div>
             <div class="entra-copy">
@@ -102,6 +163,14 @@ def require_microsoft_login():
     st.write("")
     if st.button("Sign in with Microsoft", type="primary", use_container_width=True):
         st.login()
+    if DEMO_ENABLED:
+        if st.button("Explore the read-only demo", use_container_width=True, key="enter_demo"):
+            st.session_state["demo_mode"] = True
+            st.rerun()
+        st.caption(
+            "No account needed. The demo runs on 20 fictional vendor cases; "
+            "you can open every page, but changes are not saved."
+        )
     st.stop()
 
 
@@ -139,10 +208,9 @@ st.markdown(
     .brand-mark {
         display:inline-flex; width:30px; height:30px;
         align-items:center; justify-content:center;
-        border:1px solid #f5a623; border-radius:6px;
-        background:#241c08; color:#f5a623; font-size:.95rem;
-        margin-right:.5rem; vertical-align:middle;
+        margin-right:.55rem; vertical-align:middle;
     }
+    .brand-mark svg { display:block; }
     .brand-title {
         color:#ffffff; font-size:1.05rem; font-weight:800;
         letter-spacing:.04em; vertical-align:middle;
@@ -183,6 +251,21 @@ st.markdown(
     .metric-note { color:#7c8598; font-size:.72rem; margin-top:.15rem; }
 
     .section-card { padding:1.1rem 1.2rem; margin-bottom:1rem; }
+    /* Section heading used above native Streamlit content (charts, tables, forms). */
+    .section-head {
+        font-size:.76rem; font-weight:800; color:#1a2233;
+        letter-spacing:.08em; text-transform:uppercase;
+        font-family:'JetBrains Mono', monospace;
+        padding:.2rem 0 .55rem; margin:.4rem 0 .6rem;
+        border-bottom:2px solid #dde2ec;
+    }
+    .demo-banner {
+        display:flex; gap:.75rem; align-items:center; justify-content:space-between;
+        background:#0f1729; color:#e2e8f5; border-radius:6px;
+        padding:.6rem 1rem; margin:1.8rem 0 1rem; font-size:.82rem;
+    }
+    .demo-banner b { color:#f5b84a; letter-spacing:.08em; font-size:.7rem; }
+    .heat-caption { color:#5b6478; font-size:.76rem; margin-top:-.2rem; }
     .section-title {
         font-size:.76rem; font-weight:800; color:#1a2233;
         margin-bottom:.7rem; letter-spacing:.08em; text-transform:uppercase;
@@ -485,6 +568,8 @@ def _now_label():
 
 
 def log_vendor_activity(vendor_id, activity_type, detail, actor):
+    if is_demo():
+        return
     ensure_vendor_case_tables()
     with get_engine().begin() as conn:
         conn.execute(
@@ -506,6 +591,7 @@ def log_vendor_activity(vendor_id, activity_type, detail, actor):
 
 
 def save_vendor_case_state(vendor_id, values, actor):
+    block_demo_write()
     ensure_vendor_case_tables()
     payload = {
         "vendor_id": int(vendor_id),
@@ -546,6 +632,7 @@ def save_vendor_case_state(vendor_id, values, actor):
 
 
 def add_vendor_case_note(vendor_id, note_type, note_text, actor):
+    block_demo_write()
     ensure_vendor_case_tables()
     with get_engine().begin() as conn:
         conn.execute(text("""
@@ -565,6 +652,7 @@ def add_vendor_case_note(vendor_id, note_type, note_text, actor):
 
 
 def delete_vendor_case_note(vendor_id, note_id, actor):
+    block_demo_write()
     ensure_vendor_case_tables()
     with get_engine().begin() as conn:
         row = conn.execute(
@@ -591,6 +679,7 @@ def delete_vendor_case_note(vendor_id, note_id, actor):
 
 
 def save_finding_action(vendor_id, finding, values, actor):
+    block_demo_write()
     ensure_vendor_case_tables()
     finding_key = f"{finding.get('finding_type', '')}|{finding.get('domain', '')}"
     payload = {
@@ -697,7 +786,9 @@ def save_table(df, table_name, connection=None):
     invalidate_data(table_name)
 
 
-def save_dataset_tables(sheets):
+def save_dataset_tables(sheets, seed=False):
+    if not seed:
+        block_demo_write()
     with get_engine().begin() as conn:
         for table_name in ["vendors", "documents", "subcontractors", "document_requirements"]:
             save_table(sheets[table_name], table_name, connection=conn)
@@ -735,11 +826,12 @@ def restore_default_dataset_if_needed():
             pd.read_excel(xls, sheet_name=available["findings"])
         )
 
-    save_dataset_tables(seed_sheets)
+    save_dataset_tables(seed_sheets, seed=True)
     return True
 
 
 def save_document_file(vendor_id, doc_type, filename, content_type, file_bytes):
+    block_demo_write()
     ensure_document_files_table()
     b64 = base64.b64encode(file_bytes).decode("utf-8")
     with get_engine().begin() as conn:
@@ -763,6 +855,7 @@ def save_document_file(vendor_id, doc_type, filename, content_type, file_bytes):
 
 
 def save_vendor_assessment(vendor_id, values):
+    block_demo_write()
     ensure_vendor_assessments_table()
     columns = [
         "service_interruption", "customer_impact", "regulatory_importance",
@@ -868,6 +961,64 @@ def badge(value):
     text = str(value)
     css = re.sub(r"[^a-z0-9_-]+", "-", text.lower()).strip("-") or "neutral"
     return f'<span class="badge badge-{css}">{safe_html(text)}</span>'
+
+
+def severity_bar_chart(counts, height=250):
+    data = pd.DataFrame({"Rating": SEVERITY_ORDER, "Vendors": [int(counts.get(r, 0)) for r in SEVERITY_ORDER]})
+    base = alt.Chart(data).encode(
+        x=alt.X("Rating:N", sort=SEVERITY_ORDER, title=None,
+                axis=alt.Axis(labelAngle=0, labelFontWeight="bold", labelColor="#1a2233", ticks=False, domain=False)),
+        y=alt.Y("Vendors:Q", title=None, axis=alt.Axis(tickMinStep=1, grid=True, gridColor="#edeff4", domain=False)),
+    )
+    bars = base.mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3, size=46).encode(
+        color=alt.Color("Rating:N", scale=alt.Scale(domain=SEVERITY_ORDER,
+                        range=[SEVERITY_COLORS[r] for r in SEVERITY_ORDER]), legend=None),
+        tooltip=["Rating", "Vendors"],
+    )
+    labels = base.mark_text(dy=-8, fontWeight="bold", color="#1a2233").encode(text="Vendors:Q")
+    chart = (bars + labels).properties(height=height).configure_view(stroke=None)
+    st.altair_chart(chart, use_container_width=True)
+
+
+def residual_heatmap(register, height=280):
+    """Inherent risk x control effectiveness, coloured by the residual rating the
+    matrix assigns, with the number of vendors sitting in each cell."""
+    inherent_levels = ["Very High", "High", "Medium", "Low"]
+    control_levels = ["Effective", "Mostly Effective", "Partially Effective", "Ineffective"]
+    counts = register.groupby(["Inherent", "Controls"]).size()
+    rows = []
+    for inherent in inherent_levels:
+        for control in control_levels:
+            residual = residual_from_matrix(inherent, control)
+            count = int(counts.get((inherent, control), 0))
+            rows.append({
+                "Inherent risk": inherent, "Control effectiveness": control,
+                "Residual": residual, "Vendors": count,
+                "Label": str(count) if count else "",
+                "Ink": SEVERITY_COLORS[residual],
+            })
+    data = pd.DataFrame(rows)
+    base = alt.Chart(data).encode(
+        x=alt.X("Control effectiveness:N", sort=control_levels, title="Control effectiveness",
+                axis=alt.Axis(labelAngle=0, orient="bottom", ticks=False, domain=False,
+                              labelColor="#1a2233", titleColor="#5b6478", labelLimit=120)),
+        y=alt.Y("Inherent risk:N", sort=inherent_levels, title="Inherent risk",
+                axis=alt.Axis(ticks=False, domain=False, labelColor="#1a2233", titleColor="#5b6478")),
+    )
+    cells = base.mark_rect(stroke="#ffffff", strokeWidth=3, cornerRadius=3).encode(
+        color=alt.Color("Residual:N", scale=alt.Scale(domain=SEVERITY_ORDER,
+                        range=[SEVERITY_TINTS[r] for r in SEVERITY_ORDER]),
+                        legend=alt.Legend(title="Residual", orient="right", symbolType="square",
+                                          labelColor="#1a2233", titleColor="#5b6478")),
+        tooltip=["Inherent risk", "Control effectiveness", "Residual", "Vendors"],
+    )
+    # Separate field with scale=None so the text does not share the cell colour scale.
+    labels = base.mark_text(fontSize=18, fontWeight="bold").encode(
+        text="Label:N",
+        color=alt.Color("Ink:N", scale=None),
+    )
+    chart = (cells + labels).properties(height=height).configure_view(stroke=None)
+    st.altair_chart(chart, use_container_width=True)
 
 
 def page_header(kicker, title, subtitle):
@@ -2375,6 +2526,7 @@ def run_ai_case_review(case_context):
 
 
 def apply_ai_case_recommendation(vendor_id, case_state, review, actor):
+    block_demo_write()
     values = {
         "case_status": review["proposed_case_status"],
         "risk_decision": review["proposed_risk_decision"],
@@ -2410,12 +2562,12 @@ st.sidebar.markdown(
     """
     <div class="brand">
         <div>
-            <span class="brand-mark">#</span>
-            <span class="brand-title">IT RISK / GRC LAB</span>
+            <span class="brand-mark">LOGO_SLOT</span>
+            <span class="brand-title">TPRM RISK LAB</span>
         </div>
         <div class="brand-subtitle">Technology Risk - Cyber GRC - TPRM</div>
     </div>
-    """,
+    """.replace("LOGO_SLOT", LOGO_SVG),
     unsafe_allow_html=True,
 )
 
@@ -2435,37 +2587,71 @@ entra_email = (
     or ""
 )
 
-show_email = st.sidebar.toggle("Show email", value=False, key="show_entra_email")
+show_email = False if is_demo() else st.sidebar.toggle("Show email", value=False, key="show_entra_email")
 email_html = (
     f'<div class="entra-user-email">{safe_html(entra_email)}</div>'
     if show_email and entra_email and entra_email != entra_name
     else ""
 )
 
-identity_card_html = (
-    f'<div class="entra-user-card">'
-    f'<div class="entra-user-kicker">MICROSOFT ENTRA ID</div>'
-    f'<div class="entra-user-name">{safe_html(entra_name)}</div>'
-    f'{email_html}'
-    f'<div class="entra-user-status">Authenticated</div>'
-    f'</div>'
-)
+if is_demo():
+    identity_card_html = (
+        '<div class="entra-user-card">'
+        '<div class="entra-user-kicker">PUBLIC DEMO</div>'
+        '<div class="entra-user-name">Demo visitor</div>'
+        '<div class="entra-user-status">Read-only access</div>'
+        '</div>'
+    )
+else:
+    identity_card_html = (
+        f'<div class="entra-user-card">'
+        f'<div class="entra-user-kicker">MICROSOFT ENTRA ID</div>'
+        f'<div class="entra-user-name">{safe_html(entra_name)}</div>'
+        f'{email_html}'
+        f'<div class="entra-user-status">Authenticated</div>'
+        f'</div>'
+    )
 
 st.sidebar.markdown(identity_card_html, unsafe_allow_html=True)
 
-if st.sidebar.button("Sign out", use_container_width=True, key="entra_signout"):
+if is_demo():
+    if st.sidebar.button("Exit demo", use_container_width=True, key="exit_demo"):
+        st.session_state["demo_mode"] = False
+        st.query_params.clear()
+        st.rerun()
+elif st.sidebar.button("Sign out", use_container_width=True, key="entra_signout"):
     st.logout()
 
-all_pages = [
+if is_demo():
+    st.markdown(
+        '<div class="demo-banner"><span><b>READ-ONLY DEMO</b>&nbsp;&nbsp;'
+        'You are exploring 20 fictional vendor cases. Every page works, but nothing you change is saved.'
+        '</span></div>',
+        unsafe_allow_html=True,
+    )
+if st.session_state.pop("_demo_write_blocked", False):
+    st.toast("Demo mode is read-only, so nothing was saved.", icon=":material/lock:")
+
+WORKSPACE_PAGES = [
     "Executive Dashboard", "Vendor Portfolio", "Vendor Case Workspace", "Risk Register",
     "Findings & Remediation", "Fourth-Party Risk", "Document Compliance",
-    "Sample Document Library", "Assessment Simulation",
-    "IT Risk / GRC Practice Lab", "Data Import",
+]
+if not is_demo():
+    WORKSPACE_PAGES.append("Data Import")
+TRAINING_PAGES = [
+    "Assessment Simulation", "IT Risk / GRC Practice Lab", "Sample Document Library",
 ]
 
+nav_area = st.sidebar.radio(
+    "AREA",
+    ["Workspace", "Training"],
+    horizontal=True,
+    key="nav_area",
+)
 menu = st.sidebar.radio(
-    "WORKSPACE",
-    all_pages,
+    "RISK OPERATIONS" if nav_area == "Workspace" else "TRAINING LAB",
+    WORKSPACE_PAGES if nav_area == "Workspace" else TRAINING_PAGES,
+    key=f"nav_page_{nav_area}",
 )
 
 st.sidebar.markdown(
@@ -2513,12 +2699,12 @@ if menu == "Executive Dashboard":
     open_findings = int(register["Findings"].sum())
     contract_watch_count = int((register["Contract Watch"] != "None").sum())
 
-    overall = (
-        "Critical" if high_risk >= 8
-        else "High" if high_risk >= 4
-        else "Medium" if high_risk >= 1
-        else "Low"
-    )
+    # Portfolio posture follows the worst residual rating actually present
+    # (worst-case aggregation), so it can never read "Critical" while no
+    # vendor is Critical. The count shows how concentrated that level is.
+    rating_counts = register["Risk"].value_counts()
+    overall = next((r for r in SEVERITY_ORDER if rating_counts.get(r, 0) > 0), "Low")
+    overall_count = int(rating_counts.get(overall, 0))
 
     st.markdown(
         f"""
@@ -2536,6 +2722,9 @@ if menu == "Executive Dashboard":
                 <div style="min-width:150px;text-align:right;">
                     <div class="console-score" style="font-size:1.65rem;">{safe_html(overall)}</div>
                     <div class="console-score-label">Portfolio Residual Risk</div>
+                    <div class="console-score-label" style="text-transform:none;letter-spacing:0;margin-top:.2rem;">
+                        Highest vendor rating - {safe_html(overall_count)} of {safe_html(len(vendors))} vendor(s)
+                    </div>
                     <div style="margin-top:.45rem;">{badge(overall)}</div>
                 </div>
             </div>
@@ -2547,7 +2736,7 @@ if menu == "Executive Dashboard":
     cols = st.columns(5)
     cards = [
         ("Vendors", len(vendors), "Assessment population"),
-        ("Critical", critical, "Inherent criticality"),
+        ("Tier 1", critical, "Most critical services"),
         ("High / Critical", high_risk, "Immediate attention"),
         ("Evidence", f"{avg_compliance}%", "Portfolio compliance"),
         ("Open Findings", open_findings, "Remediation pressure"),
@@ -2577,19 +2766,19 @@ if menu == "Executive Dashboard":
 
     with left:
         st.markdown(
-            '<div class="section-card"><div class="section-title">Risk Exposure</div>',
+            '<div class="section-head">Risk Exposure</div>',
             unsafe_allow_html=True,
         )
 
         distribution = register["Risk"].value_counts().reindex(
-            ["Critical", "High", "Medium", "Low"], fill_value=0,
+            SEVERITY_ORDER, fill_value=0,
         )
-        st.bar_chart(distribution, height=250)
+        severity_bar_chart(distribution, height=250)
         st.markdown("</div>", unsafe_allow_html=True)
 
     with right:
         st.markdown(
-            '<div class="section-card"><div class="section-title">Executive Attention</div>',
+            '<div class="section-head">Executive Attention</div>',
             unsafe_allow_html=True,
         )
         attention = register[
@@ -2617,6 +2806,15 @@ if menu == "Executive Dashboard":
                     unsafe_allow_html=True,
                 )
         st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="section-head">Residual Risk Heatmap</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="heat-caption">Each cell is the residual rating the scoring matrix assigns to that '
+        'combination of inherent risk and control effectiveness; the number is how many vendors sit there '
+        '(before any approved override).</div>',
+        unsafe_allow_html=True,
+    )
+    residual_heatmap(register)
 
     if total_hidden:
         st.warning(
@@ -2810,7 +3008,7 @@ elif menu == "Vendor Portfolio":
         left, right = st.columns([1.05, .95])
         with left:
             st.markdown(
-                '<div class="section-card"><div class="section-title">Risk Drivers</div>',
+                '<div class="section-head">Risk Drivers</div>',
                 unsafe_allow_html=True,
             )
             for name, value, maximum, source in risk["drivers"]:
@@ -2839,7 +3037,7 @@ elif menu == "Vendor Portfolio":
 
         with right:
             st.markdown(
-                '<div class="section-card"><div class="section-title">Contract & Operational Context</div>',
+                '<div class="section-head">Contract & Operational Context</div>',
                 unsafe_allow_html=True,
             )
             st.markdown(
@@ -2872,7 +3070,7 @@ elif menu == "Vendor Portfolio":
             )
 
         st.markdown(
-            '<div class="section-card"><div class="section-title">Residual Risk Decision Trace</div>',
+            '<div class="section-head">Residual Risk Decision Trace</div>',
             unsafe_allow_html=True,
         )
         st.markdown(
@@ -2897,7 +3095,7 @@ elif menu == "Vendor Portfolio":
         st.markdown("</div>", unsafe_allow_html=True)
 
         st.markdown(
-            '<div class="section-card"><div class="section-title">Evidence Posture</div>',
+            '<div class="section-head">Evidence Posture</div>',
             unsafe_allow_html=True,
         )
         ec1, ec2, ec3, ec4 = st.columns(4)
@@ -2949,7 +3147,7 @@ elif menu == "Vendor Portfolio":
         generated = generate_findings(vendor, documents, subcontractors, requirements)
 
         st.markdown(
-            '<div class="section-card"><div class="section-title">Recommended Risk Treatment</div>',
+            '<div class="section-head">Recommended Risk Treatment</div>',
             unsafe_allow_html=True,
         )
         treatment_title = risk["treatment"]
@@ -2967,7 +3165,7 @@ elif menu == "Vendor Portfolio":
         st.markdown("</div>", unsafe_allow_html=True)
 
         st.markdown(
-            '<div class="section-card"><div class="section-title">Open Findings</div>',
+            '<div class="section-head">Open Findings</div>',
             unsafe_allow_html=True,
         )
         if not generated:
@@ -3061,7 +3259,7 @@ elif menu == "Vendor Case Workspace":
     with tabs[0]:
         left, right = st.columns([1.1, .9])
         with left:
-            st.markdown('<div class="section-card"><div class="section-title">Case Snapshot</div>', unsafe_allow_html=True)
+            st.markdown('<div class="section-head">Case Snapshot</div>', unsafe_allow_html=True)
             st.markdown(
                 f'''<div class="signal"><span class="signal-name">Service</span><span class="signal-value">{safe_html(v.get("service_type", "-"))}</span></div>
                 <div class="signal"><span class="signal-name">Vendor status</span><span class="signal-value">{safe_html(v.get("status", "-"))}</span></div>
@@ -3071,7 +3269,7 @@ elif menu == "Vendor Case Workspace":
                 unsafe_allow_html=True,
             )
             st.markdown('</div>', unsafe_allow_html=True)
-            st.markdown('<div class="section-card"><div class="section-title">Working Notes</div>', unsafe_allow_html=True)
+            st.markdown('<div class="section-head">Working Notes</div>', unsafe_allow_html=True)
             with st.form(f"case_note_{vendor_id}", clear_on_submit=True):
                 note_type = st.selectbox("Note type", ["Analyst", "Evidence", "Vendor contact", "Decision"])
                 note_text = st.text_area("Case note", placeholder="Record what happened, what you reviewed, and what should happen next.")
@@ -3086,7 +3284,7 @@ elif menu == "Vendor Case Workspace":
             st.markdown('</div>', unsafe_allow_html=True)
 
         with right:
-            st.markdown('<div class="section-card"><div class="section-title">Risk Lifecycle</div>', unsafe_allow_html=True)
+            st.markdown('<div class="section-head">Risk Lifecycle</div>', unsafe_allow_html=True)
             st.markdown(
                 f'''<div class="signal"><span class="signal-name">Criticality</span><span class="signal-value">{safe_html(risk["criticality_tier"])}</span></div>
                 <div class="signal"><span class="signal-name">Inherent Risk</span><span class="signal-value">{safe_html(risk["inherent_level"])} - {safe_html(risk["inherent_score"])}/15</span></div>
@@ -3099,7 +3297,7 @@ elif menu == "Vendor Case Workspace":
             st.markdown('</div>', unsafe_allow_html=True)
             next_action = str(case_state.get("next_action", "") or "")
             target_date = str(case_state.get("target_date", "") or "")
-            st.markdown('<div class="section-card"><div class="section-title">Next Action</div>', unsafe_allow_html=True)
+            st.markdown('<div class="section-head">Next Action</div>', unsafe_allow_html=True)
             if next_action:
                 st.write(next_action)
                 st.caption(f"Target date: {target_date or 'Not set'}")
@@ -3245,7 +3443,12 @@ elif menu == "Vendor Case Workspace":
         st.caption("Reference snapshot (integrity fix v5.1): your simulated ICT Third-Party Risk Management Policy v0.1 (draft) and Vendor Risk Scoring and Treatment Standard, captured 2026-08-30. Free models only; responses are validated locally.")
 
         api_ready = bool(st.secrets.get("OPENROUTER_API_KEY", "")) and OpenAI is not None
-        if not api_ready:
+        if is_demo() and not DEMO_ALLOW_AI:
+            st.info(
+                "Live AI reviews are switched off in the public demo. Sign in to run the Copilot, "
+                "which drafts a recommendation that an analyst must approve before anything changes."
+            )
+        elif not api_ready:
             st.info("AI Copilot is ready in the app, but the OpenRouter connection is not configured yet.")
             if OpenAI is None:
                 st.code("Add to requirements.txt:\nopenai", language="text")
@@ -3594,7 +3797,7 @@ elif menu == "Document Compliance":
         if iso == "Received" or soc == "Received":
             rows.append(["ISO 27001 / SOC 2", "Received"])
 
-    st.markdown('<div class="section-card"><div class="section-title">Required Evidence</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-head">Required Evidence</div>', unsafe_allow_html=True)
     for doc, status_ in rows:
         attached = get_document_file(vendor_id, doc)
         attach_tag = " - file attached" if attached is not None else ""
@@ -4867,7 +5070,7 @@ elif menu == "IT Risk / GRC Practice Lab":
 
 
 
-elif menu == "Data Import":
+elif menu == "Data Import" and not is_demo():
 
     page_header(
         "Administration",
